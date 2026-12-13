@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stolbov RAG System</title>
+  <meta name="description" content="Локальный интеллектуальный анализ вакансий с помощью Ollama.">
+  <meta name="color-scheme" content="light">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/style.css">
+  <script src="/static/js/app.js" defer></script>
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="Stolbov RAG System — на главную">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path>
+            <path d="M14 3v5h5"></path>
+            <path d="M9 13h6"></path>
+            <path d="M9 17h4"></path>
+          </svg>
+        </span>
+        <span class="brand-name">Stolbov RAG System</span>
+      </a>
+
+      <div class="header-status">
+        <span class="local-ai">Local AI</span>
+        <div class="ollama-status" id="ollamaStatus" role="status" title="Состояние подключения к Ollama">
+          <span class="status-dot" id="statusDot" data-state="checking" aria-hidden="true"></span>
+          <span class="status-text" id="statusText">Ollama: проверка…</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+
+    <section class="hero">
+      <h1>Интеллектуальный анализ вакансий</h1>
+      <p class="hero-sub">
+        Загрузите вакансию и узнайте, какие навыки, технологии и знания необходимы для получения работы.
+      </p>
+    </section>
+
+    <section class="card" aria-label="Загрузка вакансии">
+      <div class="tabs" role="tablist" aria-label="Способ добавления вакансии">
+        <button class="tab is-active" id="tab-file" type="button" role="tab"
+                aria-selected="true" aria-controls="panel-file" tabindex="0">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <path d="m7 9 5-5 5 5"></path>
+            <path d="M12 4v12"></path>
+          </svg>
+          Загрузить файл
+        </button>
+        <button class="tab" id="tab-text" type="button" role="tab"
+                aria-selected="false" aria-controls="panel-text" tabindex="-1">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7h16"></path>
+            <path d="M4 12h16"></path>
+            <path d="M4 17h10"></path>
+          </svg>
+          Вставить текст
+        </button>
+      </div>
+
+      <div class="panel" id="panel-file" role="tabpanel" aria-labelledby="tab-file">
+        <input type="file" id="fileInput" accept=".pdf,.docx,.txt" hidden>
+
+        <div class="dropzone" id="dropzone">
+          <span class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <path d="m7 9 5-5 5 5"></path>
+              <path d="M12 4v12"></path>
+            </svg>
+          </span>
+          <p class="dropzone-title">Перетащите файл сюда</p>
+          <p class="dropzone-or">или</p>
+          <button class="btn btn-secondary" id="chooseFileBtn" type="button">Выбрать файл</button>
+          <p class="formats">Поддерживаемые форматы: PDF, DOCX, TXT · до 10 МБ</p>
+        </div>
+
+        <div class="file-card" id="fileCard" hidden>
+          <span class="file-card-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"></path>
+              <path d="M14 3v5h5"></path>
+            </svg>
+          </span>
+          <span class="file-card-info">
+            <span class="file-card-name" id="fileName"></span>
+            <span class="file-card-size" id="fileSize"></span>
+          </span>
+          <span class="file-card-actions">
+            <button class="btn btn-small" id="replaceFileBtn" type="button">Заменить</button>
+            <button class="icon-btn" id="removeFileBtn" type="button" aria-label="Убрать файл" title="Убрать файл">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18"></path>
+              </svg>
+            </button>
+          </span>
+        </div>
+      </div>
+
+      <div class="panel" id="panel-text" role="tabpanel" aria-labelledby="tab-text" hidden>
+        <label class="visually-hidden" for="vacancyText">Текст вакансии</label>
+        <textarea id="vacancyText" maxlength="50000" spellcheck="true"
+                  placeholder="Вставьте сюда текст вакансии: обязанности, требования, условия…"></textarea>
+        <div class="textarea-meta">
+          <span id="charCounter">0 / 50 000</span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <p class="notice" id="notice" role="status" hidden></p>
+        <button class="btn btn-primary btn-analyze" id="analyzeBtn" type="button" disabled>
+          <span class="spinner" id="analyzeSpinner" hidden aria-hidden="true"></span>
+          <span id="analyzeLabel">Анализировать вакансию</span>
+          <svg id="analyzeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14"></path>
+            <path d="m13 6 6 6-6 6"></path>
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <section class="results" id="results" aria-labelledby="resultsTitle" aria-live="polite" hidden>
+      <div class="results-head">
+        <h2 id="resultsTitle">Результат анализа</h2>
+        <div class="results-actions">
+          <button class="btn btn-ghost" id="copyBtn" type="button" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="12" height="12" rx="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+            Скопировать анализ
+          </button>
+          <button class="btn btn-ghost" id="downloadBtn" type="button" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <path d="m7 10 5 5 5-5"></path>
+              <path d="M12 15V3"></path>
+            </svg>
+            Скачать Markdown
+          </button>
+        </div>
+      </div>
+
+      <div class="results-grid" id="resultsGrid">
+        <article class="result-card" data-section="summary">
+          <header class="result-card-head">
+            <span class="result-index">01</span>
+            <h3>Общая информация о вакансии</h3>
+          </header>
+          <div class="result-body"></div>
+        </article>
+        <article class="result-card" data-section="responsibilities">
+          <header class="result-card-head">
+            <span class="result-index">02</span>
+            <h3>Обязанности</h3>
+          </header>
+          <div class="result-body"></div>
+        </article>
+        <article class="result-card" data-section="required">
+          <header class="result-card-head">
+            <span class="result-index">03</span>
+            <h3>Обязательные требования</h3>
+          </header>
+          <div class="result-body"></div>
+        </article>
+        <article class="result-card" data-section="preferred">
+          <header class="result-card-head">
+            <span class="result-index">04</span>
+            <h3>Желательные требования</h3>
+          </header>
+          <div class="result-body"></div>
+        </article>
+        <article class="result-card" data-section="stack">
+          <header class="result-card-head">
+            <span class="result-index">05</span>
+            <h3>Технологический стек</h3>
+          </header>
+          <div class="result-body"></div>
+        </article>
+        <article class="result-card" data-section="keywords">
+          <header class="result-card-head">
+            <span class="result-index">06</span>
+            <h3>Ключевые слова для резюме</h3>
+            <button class="btn btn-small keyword-copy" id="copyKeywordsBtn" type="button"
+                    aria-label="Скопировать ключевые слова" disabled>Скопировать</button>
+          </header>
+          <div class="result-body"></div>
+        </article>
+        <article class="result-card" data-section="technologies">
+          <header class="result-card-head">
+            <span class="result-index">07</span>
+            <h3>Справочник технологий и подготовка к собеседованию</h3>
+          </header>
+          <div class="result-body"></div>
+        </article>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    Работает локально · данные не покидают ваш компьютер
+  </footer>
+
+</body>
+</html>
