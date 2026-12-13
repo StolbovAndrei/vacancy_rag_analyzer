@@ -57,6 +57,9 @@ const els = {
   statusDot: $('#statusDot'),
   statusText: $('#statusText'),
   ollamaStatus: $('#ollamaStatus'),
+  ragStatus: $('#ragStatus'),
+  ragDot: $('#ragDot'),
+  ragStatusText: $('#ragStatusText'),
   results: $('#results'),
   resultsGrid: $('#resultsGrid'),
   copyBtn: $('#copyBtn'),
@@ -331,8 +334,26 @@ async function analyzeJob() {
       throw new Error('Сервер вернул ответ неожиданной структуры.');
     }
 
-    renderAnalysis(data);
-    showNotice('Анализ готов: сформированы все семь блоков.', 'success');
+    const stats = renderAnalysis(data);
+
+    if (stats.guideCount === 0) {
+      showNotice('Анализ готов: сформированы все семь блоков.', 'success');
+    } else if (stats.totalSources === 0) {
+      showNotice(
+        'Анализ готов: справочник сформирован без материалов локальной базы знаний.',
+        'info',
+      );
+    } else if (stats.withSources < stats.guideCount) {
+      showNotice(
+        'Анализ готов: справочник сформирован частично — материалы найдены не для всех технологий.',
+        'info',
+      );
+    } else {
+      showNotice(
+        'Анализ готов: справочник дополнен материалами локальной базы знаний.',
+        'success',
+      );
+    }
   } catch (error) {
     const message = error instanceof TypeError
       ? 'Сервер недоступен. Проверьте, что приложение запущено.'
@@ -525,7 +546,18 @@ function renderGuide(items, body) {
   const list = makeElement('div', 'guide-list');
   items.forEach((item) => {
     const card = makeElement('div', 'guide-item');
-    card.append(makeElement('h4', 'guide-name', item.name));
+    const head = makeElement('div', 'guide-head');
+    head.append(makeElement('h4', 'guide-name', item.name));
+
+    if (item.requirement_type) {
+      const requirement = REQUIREMENT_LABELS[item.requirement_type] || item.requirement_type;
+      head.append(makeElement(
+        'span',
+        `badge badge-${item.requirement_type}`,
+        requirement,
+      ));
+    }
+    card.append(head);
 
     if (item.short_definition) {
       card.append(makeElement('p', 'guide-definition', item.short_definition));
@@ -547,6 +579,33 @@ function renderGuide(items, body) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       card.append(link);
+    }
+
+    const sources = Array.isArray(item.sources) ? item.sources : [];
+    if (sources.length) {
+      card.append(makeElement('h5', 'guide-subtitle', 'Источники из локальной базы знаний'));
+      const sourceList = makeElement('ul', 'guide-sources');
+      sources.forEach((source) => {
+        const score = typeof source.similarity_score === 'number'
+          ? source.similarity_score.toFixed(4)
+          : '';
+        const text = score
+          ? `${source.document_title} — ${source.section} (${score})`
+          : `${source.document_title} — ${source.section}`;
+        sourceList.append(makeElement('li', null, text));
+      });
+      card.append(sourceList);
+      card.append(makeElement(
+        'p',
+        'guide-caption',
+        'Материалы найдены в локальной базе знаний.',
+      ));
+    } else {
+      card.append(makeElement(
+        'p',
+        'guide-caption guide-caption-empty',
+        'В локальной базе знаний пока нет подходящих материалов.',
+      ));
     }
 
     list.append(card);
@@ -571,12 +630,23 @@ function renderAnalysis(analysis) {
   renderStringList(analysis.preferred_requirements || [], bodies.preferred);
   renderStack(analysis.technology_stack || [], bodies.stack);
   renderKeywords(analysis.resume_keywords || {}, bodies.keywords);
-  renderGuide(analysis.technology_guide || [], bodies.technologies);
+
+  const guide = Array.isArray(analysis.technology_guide) ? analysis.technology_guide : [];
+  renderGuide(guide, bodies.technologies);
 
   els.results.hidden = false;
   els.copyBtn.disabled = false;
   els.downloadBtn.disabled = false;
   els.results.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  const totalSources = guide.reduce((sum, item) => (
+    sum + (Array.isArray(item.sources) ? item.sources.length : 0)
+  ), 0);
+  const withSources = guide.filter((item) => (
+    Array.isArray(item.sources) && item.sources.length > 0
+  )).length;
+
+  return { guideCount: guide.length, totalSources, withSources };
 }
 
 /* --------------------------------------------------------------------------
@@ -706,14 +776,29 @@ const OLLAMA_LABELS = {
   unknown: 'Ollama: не проверено',
 };
 
+const RAG_LABELS = {
+  ready: 'RAG готов',
+  index_missing: 'Индекс отсутствует',
+  index_incompatible: 'Требуется переиндексация',
+  embedding_model_missing: 'Embedding-модель недоступна',
+  unknown: 'RAG: не проверено',
+};
+
 function setOllamaState(stateName, label, tooltip) {
   els.statusDot.dataset.state = stateName;
   els.statusText.textContent = label;
   if (tooltip) els.ollamaStatus.title = tooltip;
 }
 
+function setRagState(stateName, label, tooltip) {
+  els.ragDot.dataset.state = stateName;
+  els.ragStatusText.textContent = label;
+  if (tooltip) els.ragStatus.title = tooltip;
+}
+
 async function checkHealth() {
   setOllamaState('checking', 'Проверка подключения…');
+  setRagState('checking', 'RAG: проверка…');
 
   try {
     const response = await fetch('/api/health', {
@@ -740,11 +825,35 @@ async function checkHealth() {
 
     setOllamaState(dotState, label, tooltip);
 
+    const rag = data.rag ?? {};
+    const ragStatus = rag.status in RAG_LABELS ? rag.status : 'unknown';
+    const ragLabel = RAG_LABELS[ragStatus];
+    const ragTooltip = rag.message
+      || (rag.embedding_model
+        ? `Модель: ${rag.embedding_model} · документов: ${rag.document_count ?? '—'} `
+          + `· чанков: ${rag.chunk_count ?? '—'}`
+        : 'Состояние локальной базы знаний');
+
+    const ragDotState = ragStatus === 'ready'
+      ? 'ok'
+      : ragStatus === 'index_missing' || ragStatus === 'index_incompatible'
+        ? 'warning'
+        : ragStatus === 'embedding_model_missing'
+          ? 'error'
+          : 'unknown';
+
+    setRagState(ragDotState, ragLabel, ragTooltip);
+
     if ((statusName === 'offline' || statusName === 'model_missing') && ollama.message) {
       showNotice(ollama.message, 'error');
     }
+
+    if (ragStatus !== 'ready' && rag.message && els.notice.hidden) {
+      showNotice(`RAG: ${rag.message}`, 'info');
+    }
   } catch {
     setOllamaState('error', 'Ollama недоступна', 'FastAPI не отвечает на /api/health');
+    setRagState('unknown', 'RAG: не проверено', 'FastAPI не отвечает на /api/health');
   }
 }
 

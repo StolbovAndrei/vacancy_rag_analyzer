@@ -6,6 +6,7 @@ python-dotenv==1.2.4
 python-multipart==0.0.32
 pypdf==7.3.1
 python-docx==1.2.0
+PyYAML==6.0.4
 
 # Тесты
 pytest==9.2.0

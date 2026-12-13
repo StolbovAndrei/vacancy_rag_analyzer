@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.markdown_export import analysis_to_markdown
-from app.schemas import VacancyAnalysis
+from app.schemas import GuideSource, VacancyAnalysis
 
 client = TestClient(app)
 
@@ -104,3 +104,23 @@ def test_export_markdown_rejects_invalid_payload(analysis_payload):
 
     assert response.status_code == 422
     assert response.json()["detail"] == "Некорректные данные запроса"
+
+
+def test_markdown_includes_rag_sources(analysis_payload):
+    analysis = _analysis(analysis_payload)
+    guide = list(analysis.technology_guide)
+    guide[0] = guide[0].model_copy(update={
+        "requirement_type": "required",
+        "sources": [GuideSource(
+            document_title="Python",
+            section="Назначение",
+            similarity_score=0.9123456,
+        )],
+    })
+    analysis = analysis.model_copy(update={"technology_guide": guide})
+
+    markdown = analysis_to_markdown(analysis)
+
+    assert "**Тип требования:** обязательно" in markdown
+    assert "**Источники RAG:**" in markdown
+    assert "- Python — Назначение (score 0.9123)" in markdown

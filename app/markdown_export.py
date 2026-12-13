@@ -138,7 +138,13 @@ def analysis_to_markdown(analysis: VacancyAnalysis) -> str:
     lines.append("")
     if analysis.technology_guide:
         for item in analysis.technology_guide:
-            lines.extend([f"### {item.name}", ""])
+            requirement = REQUIREMENT_LABELS.get(item.requirement_type, item.requirement_type)
+            lines.extend([
+                f"### {item.name}",
+                "",
+                f"**Тип требования:** {requirement}",
+                "",
+            ])
             if item.short_definition:
                 lines.extend([item.short_definition, ""])
             if item.what_to_learn:
@@ -151,6 +157,19 @@ def analysis_to_markdown(analysis: VacancyAnalysis) -> str:
                 lines.append("")
             if _is_safe_http_url(item.documentation_url):
                 lines.extend([f"Документация: {item.documentation_url}", ""])
+            if item.sources:
+                lines.extend(["**Источники RAG:**", ""])
+                for source in item.sources:
+                    lines.append(
+                        f"- {source.document_title} — {source.section} "
+                        f"(score {source.similarity_score:.4f})"
+                    )
+                lines.append("")
+            else:
+                lines.extend([
+                    "Источники RAG: материалы не найдены в локальной базе знаний.",
+                    "",
+                ])
     else:
         lines.extend(["Не указано", ""])
 

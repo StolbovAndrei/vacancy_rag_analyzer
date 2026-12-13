@@ -31,6 +31,28 @@ class HealthResponse(BaseModel):
     name: str = "Stolbov RAG System"
     version: str
     ollama: OllamaStatus
+    rag: "RagHealth"
+
+
+class RagHealth(BaseModel):
+    """Состояние локальной базы знаний и embedding-модели."""
+
+    status: Literal[
+        "ready",
+        "index_missing",
+        "index_incompatible",
+        "embedding_model_missing",
+        "unknown",
+    ] = Field(
+        description="ready — индекс совместим и embedding-модель доступна; "
+        "index_missing — индекс не найден; index_incompatible — нужна переиндексация; "
+        "embedding_model_missing — embedding-модель недоступна",
+    )
+    message: str | None = Field(default=None, description="Пояснение для пользователя")
+    index_path: str
+    document_count: int | None = None
+    chunk_count: int | None = None
+    embedding_model: str
 
 
 # ---------------------------------------------------------------------------
@@ -133,10 +155,22 @@ class ResumeKeywords(BaseModel):
     domain_knowledge: list[KeywordItem] = Field(description="Знание предметной области")
 
 
+class GuideSource(BaseModel):
+    """Реально использованный фрагмент локальной базы знаний."""
+
+    document_title: str = Field(description="Название исходного документа")
+    section: str = Field(description="Раздел документа")
+    similarity_score: float = Field(description="Cosine similarity с поисковым запросом")
+
+
 class TechnologyGuideItem(BaseModel):
     """Блок 7. Справочник по технологии и подготовка к собеседованию."""
 
     name: str = Field(description="Название технологии из стека вакансии")
+    requirement_type: RequirementType = Field(
+        default="mentioned",
+        description="Тип требования технологии в вакансии",
+    )
     short_definition: str = Field(
         description="Краткое определение технологии, полезное для технического собеседования",
     )
@@ -146,6 +180,25 @@ class TechnologyGuideItem(BaseModel):
         description="Официальная документация. В ответе модели всегда null: "
         "ссылки подставляет приложение из проверенного справочника",
     )
+    sources: list[GuideSource] = Field(
+        default_factory=list,
+        description="Реальные фрагменты локальной базы знаний, использованные для справки",
+    )
+
+
+class GuideDraftItem(BaseModel):
+    """Черновик справочного материала, который генерирует Qwen3 по RAG-контексту."""
+
+    name: str = Field(description="Название технологии")
+    short_definition: str = Field(description="Определение на основе предоставленных источников")
+    what_to_learn: list[str] = Field(description="Что изучить")
+    interview_topics: list[str] = Field(description="Темы для собеседования")
+
+
+class GuideDraftResponse(BaseModel):
+    """Ответ модели со справочными материалами по технологиям."""
+
+    items: list[GuideDraftItem] = Field(description="Материалы по технологиям")
 
 
 class VacancyAnalysis(BaseModel):
@@ -163,3 +216,6 @@ class VacancyAnalysis(BaseModel):
     technology_guide: list[TechnologyGuideItem] = Field(
         description="Блок 7. Справочник технологий и подготовка к собеседованию",
     )
+
+
+HealthResponse.model_rebuild()

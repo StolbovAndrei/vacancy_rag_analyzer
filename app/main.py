@@ -1,5 +1,6 @@
 """Точка входа FastAPI-приложения Stolbov RAG System."""
 
+import asyncio
 import logging
 
 from fastapi import FastAPI, HTTPException, Request
@@ -10,10 +11,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.analyzer import AnalysisError, analyze_vacancy, check_ollama
+from app.analyzer import AnalysisError, check_ollama
 from app.config import STATIC_DIR, settings
 from app.file_parser import ExtractedDocument, VacancyExtractionError, extract_from_file, extract_from_text
 from app.markdown_export import analysis_to_markdown
+from app.rag_pipeline import analyze_vacancy_with_rag
+from app.retriever import check_rag_health
 from app.schemas import ExtractResponse, HealthResponse, MarkdownResponse, VacancyAnalysis
 
 logger = logging.getLogger("stolbov_rag")
@@ -87,8 +90,16 @@ async def index() -> FileResponse:
 
 @app.get("/api/health", response_model=HealthResponse, tags=["system"])
 async def health() -> HealthResponse:
-    """Проверяет FastAPI, доступность Ollama и наличие модели."""
-    return HealthResponse(version=APP_VERSION, ollama=await check_ollama())
+    """Проверяет FastAPI, Ollama, модель Qwen3 и готовность RAG-индекса."""
+    ollama_status, rag_status = await asyncio.gather(
+        check_ollama(),
+        check_rag_health(),
+    )
+    return HealthResponse(
+        version=APP_VERSION,
+        ollama=ollama_status,
+        rag=rag_status,
+    )
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -232,7 +243,7 @@ async def extract_job(request: Request) -> ExtractResponse:
     },
 )
 async def analyze_job(request: Request) -> VacancyAnalysis:
-    """Извлекает текст вакансии и анализирует его локальной моделью Ollama.
+    """Извлекает текст вакансии, анализирует его и дополняет справочник через RAG.
 
     Одновременно выполняется только один анализ: при повторном запросе
     возвращается 429 с понятным сообщением, чтобы не перегружать Ollama.
@@ -251,7 +262,7 @@ async def analyze_job(request: Request) -> VacancyAnalysis:
     _ANALYSIS_BUSY = True
     try:
         document = await _read_vacancy_input(request)
-        return await analyze_vacancy(document.text)
+        return await analyze_vacancy_with_rag(document.text)
     finally:
         _ANALYSIS_BUSY = False
 

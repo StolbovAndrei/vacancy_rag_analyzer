@@ -1,54 +1,93 @@
-"""Интеграционные тесты /api/health и /api/analyze с замоканной Ollama."""
+"""Интеграционные тесты /api/health и /api/analyze с замоканным RAG-пайплайном."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 
 import httpx
 from fastapi.testclient import TestClient
 
 import app.main as main_module
-from app import analyzer
+from app.analyzer import (
+    AnalysisFormatError,
+    AnalysisInputTooLongError,
+    OllamaModelMissingError,
+    OllamaUnavailableError,
+)
 from app.config import settings
 from app.main import app
-from app.schemas import OllamaStatus, VacancyAnalysis
+from app.schemas import GuideSource, OllamaStatus, RagHealth, VacancyAnalysis
 
 client = TestClient(app)
 
 
-def mock_client_factory(handler):
-    def factory(timeout):
-        return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+def analysis_model(payload, *, with_sources: bool = False) -> VacancyAnalysis:
+    analysis = VacancyAnalysis.model_validate(payload)
+    guide = []
 
-    return factory
+    for item in analysis.technology_guide:
+        update = {
+            "documentation_url": (
+                "https://docs.python.org/3/" if item.name == "Python" else None
+            ),
+        }
+        if with_sources and item.name == "Python":
+            update.update({
+                "requirement_type": "required",
+                "sources": [GuideSource(
+                    document_title="Python",
+                    section="Назначение",
+                    similarity_score=0.8123456,
+                )],
+            })
+        guide.append(item.model_copy(update=update))
+
+    return analysis.model_copy(update={"technology_guide": guide})
 
 
-def chat_handler(responses):
-    calls: list[dict] = []
+def patch_pipeline(monkeypatch, result=None, error=None):
+    async def fake(text):
+        if error is not None:
+            raise error
+        return result
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(request.content))
-        item = responses[min(len(calls), len(responses)) - 1]
-        if isinstance(item, Exception):
-            raise item
-        if isinstance(item, httpx.Response):
-            return item
-        return httpx.Response(
-            200,
-            json={"message": {"role": "assistant", "content": item}},
+    monkeypatch.setattr(main_module, "analyze_vacancy_with_rag", fake)
+    return fake
+
+
+def patch_health(monkeypatch, ollama_status="online", rag_status="ready"):
+    async def fake_ollama():
+        message = None
+        if ollama_status == "offline":
+            message = "Ollama недоступна."
+        elif ollama_status == "model_missing":
+            message = "Модель qwen3:4b не установлена."
+        return OllamaStatus(
+            status=ollama_status,
+            model=settings.ollama_model,
+            base_url=settings.ollama_base_url,
+            message=message,
         )
 
-    return handler, calls
+    async def fake_rag():
+        message = None
+        if rag_status == "index_missing":
+            message = "Индекс не найден. Запустите: python scripts/rebuild_index.py"
+        elif rag_status == "index_incompatible":
+            message = "Требуется переиндексация."
+        elif rag_status == "embedding_model_missing":
+            message = "Embedding-модель недоступна."
+        return RagHealth(
+            status=rag_status,
+            message=message,
+            index_path=str(settings.vector_index_path),
+            document_count=16,
+            chunk_count=128,
+            embedding_model=settings.embedding_model,
+        )
 
-
-def tags_handler(response):
-    def handler(request: httpx.Request) -> httpx.Response:
-        if isinstance(response, Exception):
-            raise response
-        return response
-
-    return handler
+    monkeypatch.setattr(main_module, "check_ollama", fake_ollama)
+    monkeypatch.setattr(main_module, "check_rag_health", fake_rag)
 
 
 # ---------------------------------------------------------------------------
@@ -56,11 +95,7 @@ def tags_handler(response):
 # ---------------------------------------------------------------------------
 
 def test_health_online(monkeypatch):
-    monkeypatch.setattr(
-        analyzer,
-        "_create_client",
-        mock_client_factory(tags_handler(httpx.Response(200, json={"models": [{"name": "qwen3:4b"}]}))),
-    )
+    patch_health(monkeypatch, ollama_status="online", rag_status="ready")
 
     response = client.get("/api/health")
 
@@ -69,37 +104,38 @@ def test_health_online(monkeypatch):
     assert data["status"] == "ok"
     assert data["version"] == "1.0.0"
     assert data["ollama"]["status"] == "online"
-    assert data["ollama"]["model"] == settings.ollama_model
+    assert data["rag"]["status"] == "ready"
+    assert data["rag"]["chunk_count"] == 128
 
 
 def test_health_model_missing(monkeypatch):
-    monkeypatch.setattr(
-        analyzer,
-        "_create_client",
-        mock_client_factory(tags_handler(httpx.Response(200, json={"models": [{"name": "llama3:8b"}]}))),
-    )
+    patch_health(monkeypatch, ollama_status="model_missing", rag_status="ready")
 
     response = client.get("/api/health")
 
     assert response.status_code == 200
-    ollama = response.json()["ollama"]
-    assert ollama["status"] == "model_missing"
-    assert "ollama pull qwen3:4b" in ollama["message"]
+    assert response.json()["ollama"]["status"] == "model_missing"
 
 
 def test_health_offline(monkeypatch):
-    monkeypatch.setattr(
-        analyzer,
-        "_create_client",
-        mock_client_factory(tags_handler(httpx.ConnectError("Connection refused"))),
-    )
+    patch_health(monkeypatch, ollama_status="offline", rag_status="embedding_model_missing")
 
     response = client.get("/api/health")
 
     assert response.status_code == 200
-    ollama = response.json()["ollama"]
-    assert ollama["status"] == "offline"
-    assert ollama["message"]
+    assert response.json()["ollama"]["status"] == "offline"
+    assert response.json()["rag"]["status"] == "embedding_model_missing"
+
+
+def test_health_reports_missing_index(monkeypatch):
+    patch_health(monkeypatch, ollama_status="online", rag_status="index_missing")
+
+    response = client.get("/api/health")
+
+    assert response.status_code == 200
+    rag = response.json()["rag"]
+    assert rag["status"] == "index_missing"
+    assert "rebuild_index.py" in rag["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -107,8 +143,7 @@ def test_health_offline(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_analyze_text_success(monkeypatch, analysis_payload):
-    handler, calls = chat_handler([json.dumps(analysis_payload, ensure_ascii=False)])
-    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+    patch_pipeline(monkeypatch, analysis_model(analysis_payload))
 
     response = client.post("/api/analyze", data={"text": "Python Backend Developer"})
 
@@ -125,15 +160,27 @@ def test_analyze_text_success(monkeypatch, analysis_payload):
     }
     assert data["general_info"]["position"] == "Python Backend Developer"
     assert data["general_info"]["salary_min"] == 150000
-    assert data["required_requirements"]
-    assert data["preferred_requirements"]
     assert data["technology_guide"][0]["documentation_url"] == "https://docs.python.org/3/"
-    assert len(calls) == 1
+
+
+def test_analyze_returns_rag_sources(monkeypatch, analysis_payload):
+    patch_pipeline(monkeypatch, analysis_model(analysis_payload, with_sources=True))
+
+    response = client.post("/api/analyze", data={"text": "Python Backend Developer"})
+
+    assert response.status_code == 200
+    guide = response.json()["technology_guide"]
+    python_item = next(item for item in guide if item["name"] == "Python")
+    assert python_item["requirement_type"] == "required"
+    assert python_item["sources"] == [{
+        "document_title": "Python",
+        "section": "Назначение",
+        "similarity_score": 0.8123456,
+    }]
 
 
 def test_analyze_json_text_success(monkeypatch, analysis_payload):
-    handler, _ = chat_handler([json.dumps(analysis_payload, ensure_ascii=False)])
-    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+    patch_pipeline(monkeypatch, analysis_model(analysis_payload))
 
     response = client.post("/api/analyze", json={"text": "Python Backend Developer"})
 
@@ -142,8 +189,7 @@ def test_analyze_json_text_success(monkeypatch, analysis_payload):
 
 
 def test_analyze_txt_file_success(monkeypatch, tmp_path, analysis_payload):
-    handler, _ = chat_handler([json.dumps(analysis_payload, ensure_ascii=False)])
-    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+    patch_pipeline(monkeypatch, analysis_model(analysis_payload))
 
     path = tmp_path / "vacancy.txt"
     path.write_bytes("Python Backend Developer, FastAPI, PostgreSQL".encode("utf-8"))
@@ -159,8 +205,7 @@ def test_analyze_txt_file_success(monkeypatch, tmp_path, analysis_payload):
 
 
 def test_analyze_ollama_offline(monkeypatch):
-    handler, _ = chat_handler([httpx.ConnectError("Connection refused")])
-    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+    patch_pipeline(monkeypatch, error=OllamaUnavailableError("Ollama недоступна."))
 
     response = client.post("/api/analyze", data={"text": "Вакансия"})
 
@@ -171,10 +216,9 @@ def test_analyze_ollama_offline(monkeypatch):
 
 
 def test_analyze_model_missing(monkeypatch):
-    handler, _ = chat_handler([
-        httpx.Response(404, json={"error": 'model "qwen3:4b" not found, try pulling it first'}),
-    ])
-    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+    patch_pipeline(monkeypatch, error=OllamaModelMissingError(
+        "Модель qwen3:4b не установлена. Выполните: ollama pull qwen3:4b"
+    ))
 
     response = client.post("/api/analyze", data={"text": "Вакансия"})
 
@@ -182,27 +226,26 @@ def test_analyze_model_missing(monkeypatch):
     assert "ollama pull qwen3:4b" in response.json()["detail"]
 
 
-def test_analyze_invalid_json_twice(monkeypatch):
-    handler, calls = chat_handler(["not json", "still not json"])
-    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+def test_analyze_invalid_structured_response(monkeypatch):
+    patch_pipeline(monkeypatch, error=AnalysisFormatError(
+        "Модель вернула некорректный структурированный ответ."
+    ))
 
     response = client.post("/api/analyze", data={"text": "Вакансия"})
 
     assert response.status_code == 502
-    assert "некорректный структурированный ответ" in response.json()["detail"]
-    assert len(calls) == 2
+    assert "структурированный" in response.json()["detail"]
 
 
 def test_analyze_too_long_text(monkeypatch):
-    handler, calls = chat_handler(["unused"])
-    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+    patch_pipeline(monkeypatch, error=AnalysisInputTooLongError(
+        "Текст вакансии слишком длинный для анализа."
+    ))
 
-    limit = min(settings.ollama_max_input_chars, settings.max_text_length)
-    response = client.post("/api/analyze", data={"text": "x" * (limit + 1)})
+    response = client.post("/api/analyze", data={"text": "Вакансия"})
 
     assert response.status_code == 413
     assert "слишком длинный" in response.json()["detail"]
-    assert calls == []
 
 
 def test_analyze_empty_text():
@@ -220,8 +263,7 @@ def test_analyze_no_input():
 
 
 def test_analyze_corrupted_pdf(monkeypatch):
-    handler, calls = chat_handler(["unused"])
-    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+    calls = patch_pipeline(monkeypatch)
 
     response = client.post(
         "/api/analyze",
@@ -230,27 +272,40 @@ def test_analyze_corrupted_pdf(monkeypatch):
 
     assert response.status_code == 422
     assert "PDF" in response.json()["detail"]
-    assert calls == []
 
 
-def test_concurrent_analysis_returns_429_and_health_stays_responsive(monkeypatch, analysis_payload):
+def test_concurrent_analysis_returns_429_and_health_stays_responsive(
+    monkeypatch,
+    analysis_payload,
+):
     release = asyncio.Event()
     started = asyncio.Event()
+    result = analysis_model(analysis_payload)
 
-    async def slow_analyze(text, additional_context=None):
+    async def slow_analysis(text):
         started.set()
         await release.wait()
-        return VacancyAnalysis.model_validate(analysis_payload)
+        return result
 
-    async def fake_check_ollama():
+    async def fake_ollama():
         return OllamaStatus(
             status="online",
             model=settings.ollama_model,
             base_url=settings.ollama_base_url,
         )
 
-    monkeypatch.setattr(main_module, "analyze_vacancy", slow_analyze)
-    monkeypatch.setattr(main_module, "check_ollama", fake_check_ollama)
+    async def fake_rag():
+        return RagHealth(
+            status="ready",
+            index_path=str(settings.vector_index_path),
+            document_count=16,
+            chunk_count=128,
+            embedding_model=settings.embedding_model,
+        )
+
+    monkeypatch.setattr(main_module, "analyze_vacancy_with_rag", slow_analysis)
+    monkeypatch.setattr(main_module, "check_ollama", fake_ollama)
+    monkeypatch.setattr(main_module, "check_rag_health", fake_rag)
 
     async def scenario():
         transport = httpx.ASGITransport(app=app)

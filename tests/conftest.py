@@ -186,3 +186,46 @@ def valid_analysis_payload() -> dict:
 def analysis_payload():
     """Свежий корректный ответ модели для каждого теста."""
     return valid_analysis_payload()
+
+
+@pytest.fixture
+def make_knowledge_doc(tmp_path):
+    """Создаёт Markdown-документ базы знаний во временном каталоге."""
+
+    def _make(
+        relative_path: str = "programming/python.md",
+        *,
+        title: str = "Python",
+        technology: str = "Python",
+        category: str = "programming",
+        documentation_url: str = "https://docs.python.org/3/",
+        language: str = "ru",
+        body: str = "Краткое образовательное содержание документа.",
+        extra_metadata: str = "",
+        raw: bytes | None = None,
+    ):
+        path = tmp_path / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        if raw is not None:
+            path.write_bytes(raw)
+            return path
+
+        text = (
+            "---\n"
+            f"title: {title}\n"
+            f"technology: {technology}\n"
+            f"category: {category}\n"
+            f"documentation_url: {documentation_url}\n"
+            f"language: {language}\n"
+            f"{extra_metadata}"
+            "---\n"
+            "\n"
+            f"# {title}\n"
+            "\n"
+            f"{body}\n"
+        )
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    return _make

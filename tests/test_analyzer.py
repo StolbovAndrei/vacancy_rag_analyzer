@@ -310,3 +310,30 @@ def test_documentation_links_resolution():
     assert analyzer.resolve_documentation_url("Jest") == "https://jestjs.io/docs/getting-started"
     assert analyzer.resolve_documentation_url("Argo CD") == "https://argo-cd.readthedocs.io/"
     assert analyzer.resolve_documentation_url("Totally Unknown Tech") is None
+
+
+def test_request_structured_returns_guide_draft(monkeypatch):
+    from app.schemas import GuideDraftResponse
+
+    content = json.dumps({
+        "items": [{
+            "name": "Python",
+            "short_definition": "Язык программирования.",
+            "what_to_learn": ["asyncio"],
+            "interview_topics": ["GIL"],
+        }],
+    }, ensure_ascii=False)
+    handler, calls = chat_handler([content])
+    monkeypatch.setattr(analyzer, "_create_client", mock_client_factory(handler))
+
+    messages = [{"role": "user", "content": "Составь справку"}]
+    result = asyncio.run(analyzer.request_structured(
+        messages,
+        GuideDraftResponse,
+        keep_alive="5m",
+    ))
+
+    assert result.items[0].name == "Python"
+    assert result.items[0].what_to_learn == ["asyncio"]
+    assert calls[0]["keep_alive"] == "5m"
+    assert "items" in calls[0]["format"]["properties"]
